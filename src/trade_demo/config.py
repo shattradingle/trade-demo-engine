@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .normalize import normalize_host as normalize_domain
+
 DEFAULT_BRAND = "Preview Studio"
 DEFAULT_DATA_DIR_NAME = "trade-demo-engine"
+DEFAULT_WORKERS = 4
+MAX_WORKERS = 32
 
 
 def default_data_dir(env: Mapping[str, str] | None = None) -> Path:
@@ -23,16 +26,6 @@ def default_data_dir(env: Mapping[str, str] | None = None) -> Path:
     return root / DEFAULT_DATA_DIR_NAME
 
 
-def normalize_domain(value: str) -> str:
-    """Reduce a base URL or hostname to a bare host, or an empty string."""
-    text = (value or "").strip().lower()
-    text = re.sub(r"^[a-z]+://", "", text)
-    text = text.split("/", 1)[0].strip(".")
-    if not text or not re.fullmatch(r"[a-z0-9.-]+", text):
-        return ""
-    return text
-
-
 @dataclass(frozen=True, slots=True)
 class Settings:
     """All deployment-specific values live here, never in templates."""
@@ -43,18 +36,20 @@ class Settings:
     timeout_s: float = 5.0
     max_bytes: int = 400_000
     user_agent: str = "trade-demo-engine/1.0"
+    workers: int = DEFAULT_WORKERS
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         source = os.environ if env is None else env
         brand = (source.get("BRAND_NAME") or "").strip() or DEFAULT_BRAND
-        domain = normalize_domain(source.get("DEMO_BASE_DOMAIN") or "")
-        timeout = _positive_float(source.get("TRADE_DEMO_TIMEOUT_S"), 5.0)
         return cls(
             brand_name=brand,
-            base_domain=domain,
+            base_domain=normalize_domain(source.get("DEMO_BASE_DOMAIN") or ""),
             data_dir=default_data_dir(source),
-            timeout_s=timeout,
+            timeout_s=_positive_float(source.get("TRADE_DEMO_TIMEOUT_S"), 5.0),
+            workers=min(
+                MAX_WORKERS, _positive_int(source.get("TRADE_DEMO_WORKERS"), DEFAULT_WORKERS)
+            ),
         )
 
     def preview_url(self, slug: str) -> str:
@@ -67,6 +62,14 @@ class Settings:
 def _positive_float(value: str | None, fallback: float) -> float:
     try:
         parsed = float(value or "")
+    except (TypeError, ValueError):
+        return fallback
+    return parsed if parsed > 0 else fallback
+
+
+def _positive_int(value: str | None, fallback: int) -> int:
+    try:
+        parsed = int(value or "")
     except (TypeError, ValueError):
         return fallback
     return parsed if parsed > 0 else fallback

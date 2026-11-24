@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
 from .config import Settings
-from .fetcher import Fetcher
+from .fetcher import Fetcher, HttpClient
 from .models import AuditReport, Check, Lead, SiteCheck
 from .scoring import compute_scores
 
@@ -98,8 +99,100 @@ def analyze_html(source: str) -> PageFacts:
     )
 
 
-def _check(code: str, label: str, points: int, passed: bool, detail: str) -> Check:
-    return Check(code=code, label=label, points=points, passed=passed, detail=detail)
+@dataclass(frozen=True, slots=True)
+class CheckSpec:
+    """One row of the fixed catalogue: weight, predicate and both verdict texts."""
+
+    code: str
+    label: str
+    points: int
+    failed: Callable[[PageFacts, SiteCheck], bool]
+    passed_detail: str
+    failed_detail: str
+
+
+CHECK_SPECS: tuple[CheckSpec, ...] = (
+    CheckSpec(
+        "no_viewport",
+        "Mobile viewport",
+        20,
+        lambda facts, _site: not facts.has_viewport,
+        "Viewport is pinned for phones.",
+        "No width=device-width viewport, so phones render a zoomed-out desktop page.",
+    ),
+    CheckSpec(
+        "no_title",
+        "Page title",
+        8,
+        lambda facts, _site: not facts.title,
+        "Title: {title}",
+        "The page has no title element.",
+    ),
+    CheckSpec(
+        "no_meta_description",
+        "Search snippet",
+        8,
+        lambda facts, _site: not facts.meta_description,
+        "Meta description present.",
+        "No meta description, so search engines invent the snippet.",
+    ),
+    CheckSpec(
+        "no_h1",
+        "Primary heading",
+        8,
+        lambda facts, _site: facts.h1_count == 0,
+        "{h1_count} h1 heading(s).",
+        "No h1 heading.",
+    ),
+    CheckSpec(
+        "no_schema",
+        "LocalBusiness schema",
+        10,
+        lambda facts, _site: not facts.has_schema,
+        "JSON-LD present.",
+        "No LocalBusiness JSON-LD for local search.",
+    ),
+    CheckSpec(
+        "no_tel_link",
+        "Tap-to-call",
+        14,
+        lambda facts, _site: not facts.has_tel_link,
+        "Phone number is tappable.",
+        "No tel: link, so a mobile visitor has to copy the number by hand.",
+    ),
+    CheckSpec(
+        "no_form",
+        "Enquiry capture",
+        6,
+        lambda facts, _site: not facts.has_form,
+        "A form captures enquiries.",
+        "No form, so out-of-hours interest is lost.",
+    ),
+    CheckSpec(
+        "slow_page",
+        "Response time",
+        8,
+        lambda _facts, site: site.elapsed_ms >= 1200,
+        "Responded in {elapsed_ms} ms.",
+        "Slow response: {elapsed_ms} ms.",
+    ),
+    CheckSpec(
+        "heavy_page",
+        "Page weight",
+        6,
+        lambda _facts, site: site.bytes > 200_000,
+        "{bytes} bytes of HTML.",
+        "Heavy HTML payload: {bytes} bytes.",
+    ),
+    CheckSpec(
+        "thin_content",
+        "Content depth",
+        10,
+        lambda facts, _site: facts.text_length < 300,
+        "{text_length} characters of copy.",
+        "Only {text_length} characters of copy.",
+    ),
+)
 
 
 def _site_failure(lead: Lead, site: SiteCheck) -> tuple[Check, ...] | None:
@@ -107,117 +200,43 @@ def _site_failure(lead: Lead, site: SiteCheck) -> tuple[Check, ...] | None:
         detail = (
             "No website on the listing, so a search gives a phone number with nothing to click."
         )
-        return (_check("no_site", "Own website", 40, False, detail),)
+        return (Check(code="no_site", label="Own website", points=40, passed=False, detail=detail),)
     if site.ok:
         return None
     code = "ssl_error" if site.kind == "ssl" else "http_error"
     return (
-        _check(
-            code,
-            "Reachable over HTTPS",
-            35,
-            False,
-            site.error or "The homepage did not load.",
+        Check(
+            code=code,
+            label="Reachable over HTTPS",
+            points=35,
+            passed=False,
+            detail=site.error or "The homepage did not load.",
         ),
     )
 
 
-def _content_checks(facts: PageFacts) -> tuple[Check, ...]:
-    return (
-        _check(
-            "no_viewport",
-            "Mobile viewport",
-            20,
-            facts.has_viewport,
-            "Viewport is pinned for phones."
-            if facts.has_viewport
-            else "No width=device-width viewport, so phones render a zoomed-out desktop page.",
-        ),
-        _check(
-            "no_title",
-            "Page title",
-            8,
-            bool(facts.title),
-            f"Title: {facts.title}" if facts.title else "The page has no title element.",
-        ),
-        _check(
-            "no_meta_description",
-            "Search snippet",
-            8,
-            bool(facts.meta_description),
-            "Meta description present."
-            if facts.meta_description
-            else "No meta description, so search engines invent the snippet.",
-        ),
-        _check(
-            "no_h1",
-            "Primary heading",
-            8,
-            facts.h1_count > 0,
-            f"{facts.h1_count} h1 heading(s)." if facts.h1_count else "No h1 heading.",
-        ),
-        _check(
-            "no_schema",
-            "LocalBusiness schema",
-            10,
-            facts.has_schema,
-            "JSON-LD present."
-            if facts.has_schema
-            else "No LocalBusiness JSON-LD for local search.",
-        ),
-    )
+def _fact_values(facts: PageFacts, site: SiteCheck) -> dict[str, object]:
+    return {
+        "title": facts.title,
+        "meta_description": facts.meta_description,
+        "h1_count": facts.h1_count,
+        "elapsed_ms": site.elapsed_ms,
+        "bytes": site.bytes,
+        "text_length": facts.text_length,
+    }
 
 
-def _delivery_checks(facts: PageFacts, site: SiteCheck) -> tuple[Check, ...]:
-    slow = site.elapsed_ms >= 1200
-    heavy = site.bytes > 200_000
-    thin = facts.text_length < 300
-    return (
-        _check(
-            "no_tel_link",
-            "Tap-to-call",
-            14,
-            facts.has_tel_link,
-            "Phone number is tappable."
-            if facts.has_tel_link
-            else "No tel: link, so a mobile visitor has to copy the number by hand.",
-        ),
-        _check(
-            "no_form",
-            "Enquiry capture",
-            6,
-            facts.has_form,
-            "A form captures enquiries."
-            if facts.has_form
-            else "No form, so out-of-hours interest is lost.",
-        ),
-        _check(
-            "slow_page",
-            "Response time",
-            8,
-            not slow,
-            f"Responded in {site.elapsed_ms} ms."
-            if not slow
-            else f"Slow response: {site.elapsed_ms} ms.",
-        ),
-        _check(
-            "heavy_page",
-            "Page weight",
-            6,
-            not heavy,
-            f"{site.bytes} bytes of HTML."
-            if not heavy
-            else f"Heavy HTML payload: {site.bytes} bytes.",
-        ),
-        _check(
-            "thin_content",
-            "Content depth",
-            10,
-            not thin,
-            f"{facts.text_length} characters of copy."
-            if not thin
-            else f"Only {facts.text_length} characters of copy.",
-        ),
+def _build_check(
+    spec: CheckSpec, facts: PageFacts, site: SiteCheck, values: dict[str, object]
+) -> Check:
+    passed = not spec.failed(facts, site)
+    template = spec.passed_detail if passed else spec.failed_detail
+    return Check(
+        code=spec.code,
+        label=spec.label,
+        points=spec.points,
+        passed=passed,
+        detail=template.format_map(values),
     )
 
 
@@ -227,20 +246,17 @@ def build_checks(lead: Lead, site: SiteCheck) -> tuple[Check, ...]:
     if failure is not None:
         return failure
     facts = analyze_html(site.html)
-    return _content_checks(facts) + _delivery_checks(facts, site)
+    values = _fact_values(facts, site)
+    return tuple(_build_check(spec, facts, site, values) for spec in CHECK_SPECS)
 
 
 def audit_lead(
-    lead: Lead, settings: Settings | None = None, fetcher: Fetcher | None = None
+    lead: Lead, settings: Settings | None = None, fetcher: HttpClient | None = None
 ) -> AuditReport:
-    """Audit one lead. Pass a Fetcher to reuse connections across a batch."""
+    """Audit one lead. Pass a fetcher to reuse connections across a batch."""
     settings = settings or Settings()
     owned = fetcher is None
-    client = fetcher or Fetcher(
-        timeout_s=settings.timeout_s,
-        max_bytes=settings.max_bytes,
-        user_agent=settings.user_agent,
-    )
+    client = fetcher or Fetcher.from_settings(settings)
     try:
         site = client.fetch(lead.website) if lead.website else SiteCheck(kind="missing")
         checks = build_checks(lead, site)

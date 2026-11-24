@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from trade_demo.auditor import analyze_html, audit_lead, build_checks
+from trade_demo.auditor import CHECK_SPECS, analyze_html, audit_lead, build_checks
 from trade_demo.fetcher import Fetcher
 from trade_demo.models import Lead, SiteCheck
 
@@ -141,3 +141,21 @@ def test_checks_detail_mentions_page_weight() -> None:
     heavy = next(check for check in checks if check.code == "heavy_page")
     assert heavy.passed is True
     assert "12 bytes" in heavy.detail
+
+
+def test_check_catalogue_codes_are_unique_and_weighted() -> None:
+    codes = [spec.code for spec in CHECK_SPECS]
+    assert len(codes) == len(set(codes))
+    assert all(spec.points > 0 for spec in CHECK_SPECS)
+    assert {spec.code for spec in CHECK_SPECS} == {
+        "no_viewport",
+        "no_title",
+        "no_meta_description",
+        "no_h1",
+        "no_schema",
+        "no_tel_link",
+        "no_form",
+        "slow_page",
+        "heavy_page",
+        "thin_content",
+    }

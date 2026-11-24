@@ -5,8 +5,9 @@ tailored static preview bundle that can be deployed in seconds.
 
 The engine is deterministic, dependency-free and network-read-only. It makes one
 bounded redirect chain per site, parses the DOM, applies a fixed scoring model, and renders a
-self-contained page from a vertical template. No model calls, no tracking scripts,
-no client-side JavaScript.
+self-contained page from a vertical template. A batch audits several leads at once,
+with one keep-alive HTTP client per worker thread. No model calls, no tracking
+scripts, no client-side JavaScript.
 
 ```
 Lead Intake -> HTTP/DOM/Lighthouse-style Gap Auditor -> Conversion & Mobile Score
@@ -56,8 +57,8 @@ trade-demo build --name "Northgate Plumbing" --trade plumber \
   --area "Leeds LS1" --phone "0113 496 0000" \
   --email "hello@northgate.example" --out ./dist
 
-# Batch build from JSON or JSON Lines
-trade-demo run --input leads.json --out ./dist --json
+# Batch build from JSON or JSON Lines (default 4 parallel audits)
+trade-demo run --input leads.json --out ./dist --workers 8 --json
 
 # List the vertical profiles
 trade-demo verticals
@@ -173,6 +174,7 @@ All deployment values come from the environment. Templates contain no hostnames.
 | `DEMO_BASE_DOMAIN` | empty | Enables `https://<slug>.<domain>` preview URLs |
 | `TRADE_DEMO_DATA_DIR` | `$XDG_DATA_HOME/trade-demo-engine` | Default bundle root and data directory |
 | `TRADE_DEMO_TIMEOUT_S` | `5` | Per-request timeout in seconds |
+| `TRADE_DEMO_WORKERS` | `4` | Parallel audit workers for `run` (capped at 32) |
 | `TRADE_DEMO_LOG` | empty | Set to log preview-server requests |
 
 Without `TRADE_DEMO_DATA_DIR`, bundles go under
@@ -180,7 +182,7 @@ Without `TRADE_DEMO_DATA_DIR`, bundles go under
 
 ## Customisation
 
-**Add a vertical.** Append a `Vertical` entry in `src/trade_demo/templates.py`.
+**Add a vertical.** Append a `Vertical` entry to `src/trade_demo/verticals.py`.
 Each profile supplies a title, service phrase, tagline, four services, three proof
 points, three FAQs and two accent colours. The renderer does not need changes.
 
@@ -191,27 +193,33 @@ points, three FAQs and two accent colours. The renderer does not need changes.
 `auditor.py` controls the opportunity score, and the weight maps in `scoring.py`
 control the mobile, conversion and search dimensions. Both are plain integers.
 
-**Change the layout.** `renderer.py` splits the page into head, header, main and
-footer helpers. Each helper returns a string; there is no template engine to learn.
+**Change the layout.** `layout.py` holds the head, header, main and footer
+fragments plus the contact-link builder. `renderer.py` only assembles them and
+validates the result; there is no template engine to learn.
 
 ## Architecture
 
 ```
 src/trade_demo/
   models.py      typed leads, checks, scores, reports, slug and phone helpers
+  normalize.py   shared URL, host and e-mail validation rules
   config.py      environment-backed Settings and preview URL rules
-  fetcher.py     HTTP client with per-origin connection reuse and bounded reads
-  auditor.py     DOM fact extraction and the fixed check catalogue
+  fetcher.py     HTTP client, per-origin reuse and the per-thread client pool
+  auditor.py     DOM fact extraction and the table-driven check catalogue
   scoring.py     opportunity, mobile, conversion and search scores
-  templates.py   vertical profiles, conversion copy and inline CSS
-  renderer.py    deterministic HTML assembly and structural validation
-  pipeline.py    intake parsing, audit orchestration and bundle writing
+  verticals.py   declarative trade profiles, aliases and the neutral fallback
+  templates.py   conversion copy and the inline stylesheet
+  layout.py      HTML fragments and the contact-link builder
+  renderer.py    deterministic assembly and structural validation
+  pipeline.py    intake parsing, concurrent audit orchestration and bundle writing
   preview.py     read-only local static server
   cli.py         argparse commands and output modes
 ```
 
-The HTTP client keeps one connection per origin for a batch, reads at most 400 KB
-per page, follows a bounded number of redirects and returns failures as values.
+The HTTP client keeps one connection per origin per worker thread, reads at most
+400 KB per page, follows a bounded number of redirects and returns failures as
+values. `pipeline.py` reserves every slug before work starts, so a concurrent batch
+still produces the same folder names and result order as a serial one.
 The renderer escapes every business field and serialises JSON-LD with `<` and `>`
 escaped so a hostile business name cannot break out of the script element.
 
@@ -225,8 +233,8 @@ trade-demo --version              # console entry point
 ```
 
 The suite covers DOM auditing, every score dimension, all five verticals, slug
-collisions, HTML escaping, bundle writing, batch intake, CLI exits and the preview
-server. `tests/test_quality.py` enforces the 350-line file cap, the 80-line
+collisions, HTML escaping, bundle writing, batch intake, connection reuse,
+concurrent audits, CLI exits and the preview server. `tests/test_quality.py` enforces the 350-line file cap, the 80-line
 function cap and a public-data token scan across tracked files.
 
 ## Deploying

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from trade_demo.fetcher import Fetcher, normalize_url
+from trade_demo.fetcher import Fetcher, FetcherPool, normalize_url
 
 
 def test_normalize_url_adds_scheme_and_root_path() -> None:
@@ -104,3 +104,12 @@ def test_close_is_idempotent() -> None:
     client.close()
     client.close()
     assert client._connections == {}
+
+
+def test_pool_reuses_one_connection_on_one_thread(origin: tuple[str, object]) -> None:
+    base, server = origin
+    with FetcherPool(timeout_s=2) as pool:
+        pool.fetch(f"{base}/good")
+        pool.fetch(f"{base}/good")
+        assert pool.client_count == 1
+    assert server.connections == 1

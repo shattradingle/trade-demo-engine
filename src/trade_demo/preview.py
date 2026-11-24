@@ -27,17 +27,19 @@ class BundleHandler(SimpleHTTPRequestHandler):
             return True
         return False
 
-    def do_GET(self) -> None:
+    def _allowed(self) -> bool:
         if self._outside_root():
             self.send_error(404)
-            return
-        super().do_GET()
+            return False
+        return True
+
+    def do_GET(self) -> None:
+        if self._allowed():
+            super().do_GET()
 
     def do_HEAD(self) -> None:
-        if self._outside_root():
-            self.send_error(404)
-            return
-        super().do_HEAD()
+        if self._allowed():
+            super().do_HEAD()
 
     def do_POST(self) -> None:
         self.send_error(405, "preview is read-only")

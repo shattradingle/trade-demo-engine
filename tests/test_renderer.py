@@ -143,3 +143,11 @@ def test_validation_rejects_external_scripts(lead: Lead) -> None:
         "</body>", '<script src="https://cdn.example/x.js"></script></body>'
     )
     assert "external script found" in validate_page(source, lead)
+
+
+def test_email_header_injection_is_never_linked() -> None:
+    lead = Lead(name="Mail", email="quote@example.com\r\nBcc: other@example.com")
+    source = render_page(lead)
+    assert "Bcc" not in source
+    assert "mailto:" not in source
+    assert validate_page(source, lead) == []

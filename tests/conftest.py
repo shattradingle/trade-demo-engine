@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Iterator
@@ -45,6 +46,10 @@ class _Origin(ThreadingHTTPServer):
     daemon_threads = True
     connections = 0
     hits = 0
+    active: int
+    max_active: int
+    lock: threading.Lock
+    barrier: threading.Barrier
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -82,10 +87,25 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             return
 
+    def _sync(self) -> None:
+        server = self.server
+        with server.lock:
+            server.active += 1
+            server.max_active = max(server.max_active, server.active)
+        try:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                server.barrier.wait()
+            self._send(200, GOOD_HTML.encode())
+        finally:
+            with server.lock:
+                server.active -= 1
+
     def do_GET(self) -> None:
         self.server.hits += 1
         path = self.path.split("?", 1)[0]
-        if path == "/good":
+        if path == "/sync":
+            self._sync()
+        elif path == "/good":
             self._send(200, GOOD_HTML.encode())
         elif path == "/old":
             self._send(200, OLD_HTML.encode())
@@ -119,6 +139,10 @@ class _Handler(BaseHTTPRequestHandler):
 @pytest.fixture
 def origin() -> Iterator[tuple[str, _Origin]]:
     server = _Origin(("127.0.0.1", 0), _Handler)
+    server.active = 0
+    server.max_active = 0
+    server.lock = threading.Lock()
+    server.barrier = threading.Barrier(2, timeout=5)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     host, port = server.server_address[:2]

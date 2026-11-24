@@ -1,30 +1,25 @@
-"""Small HTTP client with per-host connection reuse and bounded reads."""
+"""Small HTTP client with per-host connection reuse, pooling and bounded reads."""
 
 from __future__ import annotations
 
 import http.client
 import ssl
+import threading
 import time
+from typing import Protocol
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
+from .config import Settings
 from .models import SiteCheck
+from .normalize import normalize_url as normalize_url
 
 REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 
-def normalize_url(raw: str) -> str:
-    """Add a scheme when missing and reject anything that is not plain HTTP."""
-    text = (raw or "").strip()
-    if not text:
-        return ""
-    if "://" not in text:
-        text = "https://" + text
-    parsed = urlsplit(text)
-    if parsed.scheme.lower() not in {"http", "https"}:
-        return ""
-    if not parsed.hostname or parsed.username or parsed.password:
-        return ""
-    return urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path or "/", parsed.query, ""))
+class HttpClient(Protocol):
+    """Anything the auditor can fetch a homepage through."""
+
+    def fetch(self, url: str) -> SiteCheck: ...
 
 
 class Fetcher:
@@ -43,6 +38,14 @@ class Fetcher:
         self.max_redirects = max(0, int(max_redirects))
         self._connections: dict[tuple[str, str, int], http.client.HTTPConnection] = {}
         self._ssl_context = ssl.create_default_context()
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Fetcher:
+        return cls(
+            timeout_s=settings.timeout_s,
+            max_bytes=settings.max_bytes,
+            user_agent=settings.user_agent,
+        )
 
     def __enter__(self) -> Fetcher:
         return self
@@ -167,3 +170,59 @@ class Fetcher:
             return body.decode(encoding, errors="replace")
         except LookupError:
             return body.decode("utf-8", errors="replace")
+
+
+class FetcherPool:
+    """One keep-alive Fetcher per worker thread, closed together."""
+
+    def __init__(
+        self,
+        timeout_s: float = 5.0,
+        max_bytes: int = 400_000,
+        user_agent: str = "trade-demo-engine/1.0",
+    ) -> None:
+        self._timeout_s = timeout_s
+        self._max_bytes = max_bytes
+        self._user_agent = user_agent
+        self._local = threading.local()
+        self._clients: list[Fetcher] = []
+        self._lock = threading.Lock()
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> FetcherPool:
+        return cls(
+            timeout_s=settings.timeout_s,
+            max_bytes=settings.max_bytes,
+            user_agent=settings.user_agent,
+        )
+
+    def _client(self) -> Fetcher:
+        client: Fetcher | None = getattr(self._local, "client", None)
+        if client is None:
+            client = Fetcher(self._timeout_s, self._max_bytes, self._user_agent)
+            self._local.client = client
+            with self._lock:
+                self._clients.append(client)
+        return client
+
+    def fetch(self, url: str) -> SiteCheck:
+        return self._client().fetch(url)
+
+    def __enter__(self) -> FetcherPool:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            clients, self._clients = self._clients, []
+        for client in clients:
+            client.close()
+        self._local.client = None
+
+    @property
+    def client_count(self) -> int:
+        """Number of live per-thread clients; useful for tests and diagnostics."""
+        with self._lock:
+            return len(self._clients)

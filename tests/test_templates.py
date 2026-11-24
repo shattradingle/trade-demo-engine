@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from trade_demo.models import Lead
-from trade_demo.templates import CSS, VERTICALS, copy_for, profile_for
+from trade_demo.templates import CSS, VERTICALS, copy_for, profile_for, themed_css
 
 VERTICAL_KEYS = ("plumber", "electrician", "roofer", "locksmith", "hvac")
 
@@ -78,3 +78,11 @@ def test_css_has_theme_slots() -> None:
     assert "__ACCENT__" in CSS
     assert "__ACCENT_DARK__" in CSS
     assert "@media" in CSS
+
+
+def test_themed_css_is_cached_per_palette() -> None:
+    first = themed_css(profile_for("plumber"))
+    second = themed_css(profile_for("plumbing"))
+    assert first is second
+    assert first != themed_css(profile_for("electrician"))
+    assert "__ACCENT__" not in first

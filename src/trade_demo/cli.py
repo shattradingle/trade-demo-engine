@@ -10,18 +10,14 @@ from pathlib import Path
 from . import __version__
 from .auditor import audit_lead
 from .config import Settings
-from .models import AuditReport, Lead
+from .models import AuditReport, BuildResult, Lead
 from .pipeline import load_leads, run_pipeline
 from .preview import serve
 from .templates import VERTICALS
 
 
-def _settings() -> Settings:
-    return Settings.from_env()
-
-
-def _default_output(settings: Settings) -> Path:
-    return settings.data_dir / "bundles"
+def _output_dir(value: str | None, settings: Settings) -> Path:
+    return Path(value).expanduser() if value else settings.data_dir / "bundles"
 
 
 def _print_report(report: AuditReport) -> None:
@@ -40,10 +36,17 @@ def _print_report(report: AuditReport) -> None:
         print(f"    ! {check.code} +{check.points} ({check.severity}): {check.detail}")
 
 
-def _print_results(results: list[dict[str, object]]) -> None:
-    for item in results:
-        print(f"{item['slug']}: {item['directory']}")
+def _print_results(results: list[BuildResult]) -> None:
+    for result in results:
+        print(f"{result.slug}: {result.directory}")
     print(f"built {len(results)} bundle(s) — nothing was sent")
+
+
+def _emit(results: list[BuildResult], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([result.as_dict() for result in results], indent=2, sort_keys=True))
+    else:
+        _print_results(results)
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
@@ -53,7 +56,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         area=args.area,
         website=args.url or "",
     )
-    report = audit_lead(lead, settings=_settings())
+    report = audit_lead(lead, settings=Settings.from_env())
     if args.json:
         print(json.dumps(report.as_dict(), indent=2, sort_keys=True))
     else:
@@ -72,25 +75,27 @@ def cmd_build(args: argparse.Namespace) -> int:
         address=args.address,
         postcode=args.postcode,
     )
-    settings = _settings()
-    out_dir = Path(args.out).expanduser() if args.out else _default_output(settings)
-    results = [result.as_dict() for result in run_pipeline([lead], out_dir, settings=settings)]
-    if args.json:
-        print(json.dumps(results, indent=2, sort_keys=True))
-    else:
-        _print_results(results)
+    settings = Settings.from_env()
+    results = run_pipeline(
+        [lead],
+        _output_dir(args.out, settings),
+        settings=settings,
+        max_workers=args.workers,
+    )
+    _emit(results, args.json)
     return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = Settings.from_env()
     leads = load_leads(Path(args.input).expanduser())
-    out_dir = Path(args.out).expanduser() if args.out else _default_output(settings)
-    results = [result.as_dict() for result in run_pipeline(leads, out_dir, settings=settings)]
-    if args.json:
-        print(json.dumps(results, indent=2, sort_keys=True))
-    else:
-        _print_results(results)
+    results = run_pipeline(
+        leads,
+        _output_dir(args.out, settings),
+        settings=settings,
+        max_workers=args.workers,
+    )
+    _emit(results, args.json)
     return 0
 
 
@@ -133,12 +138,14 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--address", default="")
     build.add_argument("--postcode", default="")
     build.add_argument("--out", help="bundle root (default: data directory)")
+    build.add_argument("--workers", type=int, default=None, help="parallel audit workers")
     build.add_argument("--json", action="store_true")
     build.set_defaults(func=cmd_build)
 
     run = sub.add_parser("run", help="batch build from a JSON or JSONL lead file")
     run.add_argument("--input", required=True)
     run.add_argument("--out", help="bundle root (default: data directory)")
+    run.add_argument("--workers", type=int, default=None, help="parallel audit workers")
     run.add_argument("--json", action="store_true")
     run.set_defaults(func=cmd_run)
 

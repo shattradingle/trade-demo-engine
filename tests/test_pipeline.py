@@ -110,3 +110,28 @@ def test_bundle_directories_do_not_exist_for_unknown_leads(tmp_path: Path) -> No
     result = build_bundle(Lead(name="A"), tmp_path / "nested" / "out")
     assert Path(result.directory).is_dir()
     assert Path(result.directory).parent.name == "out"
+
+
+def test_run_pipeline_keeps_input_order_with_workers(tmp_path: Path) -> None:
+    leads = [Lead(name=f"Firm {index}") for index in range(6)]
+    results = run_pipeline(leads, tmp_path, max_workers=3)
+    assert [result.slug for result in results] == [f"firm-{index}" for index in range(6)]
+
+
+def test_empty_batch_builds_nothing(tmp_path: Path) -> None:
+    assert run_pipeline([], tmp_path) == []
+
+
+def test_batch_audits_leads_concurrently(origin: tuple[str, object], tmp_path: Path) -> None:
+    base, server = origin
+    leads = [Lead(name=f"Sync {index}", website=f"{base}/sync") for index in range(2)]
+    results = run_pipeline(leads, tmp_path, max_workers=2)
+    assert [result.slug for result in results] == ["sync-0", "sync-1"]
+    assert server.max_active >= 2
+
+
+def test_single_worker_reuses_one_connection(origin: tuple[str, object], tmp_path: Path) -> None:
+    base, server = origin
+    leads = [Lead(name=f"Site {index}", website=f"{base}/good") for index in range(3)]
+    run_pipeline(leads, tmp_path, max_workers=1)
+    assert server.connections == 1
