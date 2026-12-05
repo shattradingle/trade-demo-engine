@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -42,7 +43,9 @@ class _PageParser(HTMLParser):
         self._skip = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        values = {key.lower(): (value or "") for key, value in attrs}
+        values: dict[str, str] = {}
+        for key, value in attrs:
+            values[key.lower()] = value or ""
         if tag in {"script", "style"}:
             self._skip += 1
         if tag == "title":
@@ -51,18 +54,21 @@ class _PageParser(HTMLParser):
             self._in_h1 += 1
             self.h1_count += 1
         elif tag == "meta":
-            name = values.get("name", "").lower()
-            content = values.get("content", "")
-            if name == "viewport" and "width=device-width" in content.replace(" ", "").lower():
-                self.has_viewport = True
-            elif name == "description" and content.strip():
-                self.meta_description = content.strip()
+            self._handle_meta(values)
         elif tag == "a" and values.get("href", "").strip().lower().startswith("tel:"):
             self.has_tel_link = True
         elif tag == "form":
             self.has_form = True
         elif tag == "script" and "ld+json" in values.get("type", "").lower():
             self.has_schema = True
+
+    def _handle_meta(self, values: dict[str, str]) -> None:
+        name = values.get("name", "").lower()
+        content = values.get("content", "")
+        if name == "viewport" and "width=device-width" in content.replace(" ", "").lower():
+            self.has_viewport = True
+        elif name == "description" and content.strip():
+            self.meta_description = content.strip()
 
     def handle_endtag(self, tag: str) -> None:
         if tag in {"script", "style"} and self._skip:
@@ -85,8 +91,8 @@ def analyze_html(source: str) -> PageFacts:
     try:
         parser.feed(source or "")
         parser.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("malformed HTML while parsing page: %s", exc)
     return PageFacts(
         title=" ".join(part.strip() for part in parser.title_parts if part.strip())[:160],
         meta_description=parser.meta_description[:300],

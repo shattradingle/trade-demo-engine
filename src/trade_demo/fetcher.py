@@ -19,7 +19,9 @@ REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 class HttpClient(Protocol):
     """Anything the auditor can fetch a homepage through."""
 
-    def fetch(self, url: str) -> SiteCheck: ...
+    def fetch(self, url: str) -> SiteCheck:
+        """Fetch *url* and return a populated SiteCheck."""
+        return SiteCheck(url=url, final_url=url)
 
 
 class Fetcher:

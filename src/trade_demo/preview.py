@@ -74,6 +74,6 @@ def serve(directory: Path | str, host: str = "127.0.0.1", port: int = 8787) -> N
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        print("\nstopped.")
     finally:
         server.server_close()
