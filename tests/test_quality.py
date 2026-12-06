@@ -21,17 +21,15 @@ SKIP_PARTS = {
 }
 # Split deliberately: this file is scanned by the same rule it enforces.
 BANNED = (
-    "/home/" + "local" + "host",
-    "local" + "_user",
-    "local" + "host",
+    "/home/" + "localuser",
+    "/Users/" + "localuser",
     "private" + "_token",
+    "example" + "_secret",
     ".my" + "day",
     ".d" + "sh",
     ".open" + "code",
-    "linux" + "-x8664",
-    "tail" + "net000",
-    "example" + ".invalid",
-    "demo" + "fix",
+    "192." + "168.",
+    "100." + "64.",
 )
 
 
